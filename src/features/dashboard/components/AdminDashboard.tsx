@@ -30,6 +30,9 @@ import { Badge } from '@/shared/components/ui/Badge';
 import { Skeleton } from '@/shared/components/ui/Skeleton';
 import { cn } from '@/shared/utils';
 import type { DashboardFilter } from '@/shared/types';
+import { ModuleWidgets } from './ModuleWidgets';
+import { useModuleAccess } from '@/shared/subscription/useModuleAccess';
+import type { ModuleKey } from '@/shared/subscription/modules';
 
 function AdminDashboardSkeleton() {
   return (
@@ -95,6 +98,7 @@ export function AdminDashboard() {
     totalExpenses: 0,
   };
 
+  const { hasModule } = useModuleAccess();
   const usage = data?.subscriptionUsage;
   const taskCards = data?.taskCards || [];
   const forecast = data?.projectCompletionForecast;
@@ -103,17 +107,20 @@ export function AdminDashboard() {
   const workforceStatus = data?.workforceStatus ?? [];
 
   const reportShortcuts = [
-    { type: 'payroll', label: 'Payroll', icon: FileText, hint: 'Team wages and approved payouts' },
-    { type: 'project_invoices', label: 'Project Invoices', icon: ClipboardList, hint: 'Project budget and billing' },
-    { type: 'worker_performance', label: 'Worker Performance', icon: TrendingUp, hint: 'Attendance and task track' },
-    { type: 'expense', label: 'Expenses', icon: Receipt, hint: 'Site receipts and reimbursements' },
-  ];
+    { type: 'payroll', module: 'payroll', label: 'Payroll', icon: FileText, hint: 'Team wages and approved payouts' },
+    { type: 'project_invoices', module: 'financial_reports', label: 'Project Invoices', icon: ClipboardList, hint: 'Project budget and billing' },
+    { type: 'worker_performance', module: 'project_management', label: 'Worker Performance', icon: TrendingUp, hint: 'Attendance and task track' },
+    { type: 'expense', module: 'quotation_receipts', label: 'Expenses', icon: Receipt, hint: 'Site receipts and reimbursements' },
+  ].filter((r) => hasModule('financial_reports') && hasModule(r.module as ModuleKey));
 
   return (
     <div className="space-y-8 pb-12">
       <SEO title="Company Dashboard" />
 
       {/* Header */}
+      {/* Unified dashboard: widgets for subscribed modules only */}
+      <ModuleWidgets />
+
       <DashboardHeader
         onFilterChange={(f) => {
           if (f !== 'custom') {

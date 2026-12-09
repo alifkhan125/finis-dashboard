@@ -6,17 +6,35 @@ import { Badge } from '@/shared/components/ui/Badge';
 import { PageHeader } from '@/shared/components/ui/PageHeader';
 import { selectAuthToken, selectAuthUser } from '@/store/authSlice';
 import { useAppSelector } from '@/store/hooks';
-import { getMySubscription, getPublicPlans, type SubscriptionPlanApi } from '../services/subscriptionApi';
+import {
+  getMySubscription,
+  getPublicPlans,
+  type PublicModuleApi,
+  type SubscriptionPlanApi,
+} from '../services/subscriptionApi';
 import { StripePaymentModal } from '../components/StripePaymentModal';
+import { PackageConfigurator, type PackageSelection } from '../components/PackageConfigurator';
+import { MODULE_LABELS, PACKAGE_TYPE_LABELS, type ModuleKey } from '@/shared/subscription/modules';
+import { useModuleAccess } from '@/shared/subscription/useModuleAccess';
+import { useCancelSubscriptionMutation, useRenewSubscriptionMutation } from '@/store/subscriptionApi';
+
+function packageText(plan: SubscriptionPlanApi) {
+  const type = plan.packageType ?? 'full';
+  if (type === 'full') return 'All modules included';
+  const keys = (plan.moduleKeys ?? []) as ModuleKey[];
+  if (plan.moduleSelection === 'fixed') return keys.map((k) => MODULE_LABELS[k] ?? k).join(', ');
+  if (type === 'custom') return 'Pick the modules you need';
+  return `Choose any ${plan.moduleCount ?? (type === 'single' ? 1 : type === 'bundle_3' ? 3 : 5)} module(s)`;
+}
 
 function featureText(plan: SubscriptionPlanApi) {
+  const users = plan.includedUsers ?? plan.maxUsers;
   return [
+    `${PACKAGE_TYPE_LABELS[plan.packageType ?? 'full'] ?? 'Package'}: ${packageText(plan)}`,
     plan.maxCompanies === null || plan.maxCompanies === undefined ? 'Unlimited companies' : `Up to ${plan.maxCompanies} companies`,
     plan.maxProjects === null || plan.maxProjects === undefined ? 'Unlimited projects' : `Up to ${plan.maxProjects} projects`,
-    plan.maxUsers === null || plan.maxUsers === undefined ? 'Unlimited users' : `Up to ${plan.maxUsers} users`,
-    plan.hasGeofencing ? 'Geofencing access' : 'No geofencing',
-    plan.hasAdvancedReporting ? 'Advanced reporting' : 'Standard reporting',
-    plan.hasWhiteLabel ? 'White-label branding' : 'Default branding',
+    users === null || users === undefined ? 'Unlimited users' : `${users} users included`,
+    ...(plan.extraUserPriceMonthly != null ? [`Extra users: $${plan.extraUserPriceMonthly}/user/month`] : []),
   ];
 }
 
@@ -60,6 +78,15 @@ export function PublicSubscriptionPlansPage({ isDashboardView = false }: PublicS
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlanApi | null>(null);
   const [interval, setInterval] = useState<'monthly' | 'yearly'>('monthly');
   const [email, setEmail] = useState('');
+  const [modules, setModules] = useState<PublicModuleApi[]>([]);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [configMode, setConfigMode] = useState<'purchase' | 'change'>('purchase');
+  const [selection, setSelection] = useState<PackageSelection | null>(null);
+  const [actionMessage, setActionMessage] = useState('');
+  const { entitlements, refresh: refreshEntitlements } = useModuleAccess();
+  const [cancelSubscription, { isLoading: cancelling }] = useCancelSubscriptionMutation();
+  const [renewSubscription, { isLoading: renewing }] = useRenewSubscriptionMutation();
+  const isCompanyAdmin = authUser?.role === 'admin';
 
   const applyStatus = (status: Omit<AdminSubscriptionStatus, 'isActive'> & { isActive?: boolean }) => {
     const isActive = status.isActive ?? (status.subscriptionStatus === 'active' && !status.isExpired);
@@ -87,6 +114,7 @@ export function PublicSubscriptionPlansPage({ isDashboardView = false }: PublicS
       try {
         const response = await getPublicPlans();
         setPlans(response.data.plans.filter((plan) => plan.isActive !== false));
+        setModules(response.data.modules ?? []);
       } finally {
         setLoading(false);
       }
@@ -105,14 +133,63 @@ export function PublicSubscriptionPlansPage({ isDashboardView = false }: PublicS
     ? [...plans, currentPlan as SubscriptionPlanApi]
     : plans;
 
+  const hasActiveSubscription = Boolean(
+    !isSuperAdmin && subscriptionStatus?.subscriptionStatus === 'active' && !subscriptionStatus.isExpired,
+  );
+
+  const refreshAll = () => {
+    void loadStatus();
+    void refreshEntitlements();
+  };
+
+  /** Purchase (new subscription) or change (upgrade/downgrade the active one). */
   const openBuyModal = (plan: SubscriptionPlanApi, nextInterval: 'monthly' | 'yearly') => {
-    if (!isSuperAdmin && subscriptionStatus?.subscriptionStatus === 'active' && !subscriptionStatus.isExpired) {
-      return;
-    }
+    if (hasActiveSubscription && !isCompanyAdmin) return;
     setSelectedPlan(plan);
     setInterval(nextInterval);
     setEmail(authUser?.email || '');
-    setBuyOpen(true);
+    setConfigMode(hasActiveSubscription ? 'change' : 'purchase');
+    setConfigOpen(true);
+  };
+
+  const handleCancel = async () => {
+    if (!window.confirm('Cancel at the end of the current period? Your data is kept.')) return;
+    try {
+      await cancelSubscription().unwrap();
+      setActionMessage('Your subscription will end at the close of the current period.');
+      refreshAll();
+    } catch (e: any) {
+      setActionMessage(e?.data?.message ?? 'Unable to cancel subscription');
+    }
+  };
+
+  const handleRenew = async () => {
+    try {
+      const result = await renewSubscription().unwrap();
+      if (result?.requiresCheckout) {
+        const plan = plans.find((p) => p.id === result.planId) ?? null;
+        if (plan) {
+          setSelectedPlan(plan);
+          setInterval(result.interval ?? 'monthly');
+          setSelection({
+            plan,
+            interval: result.interval ?? 'monthly',
+            moduleKeys: result.moduleKeys ?? [],
+            extraUsers: result.extraUsers ?? 0,
+            quote: null,
+          });
+          setConfigMode('purchase');
+          setConfigOpen(true);
+        } else {
+          setActionMessage('Please choose a plan below to renew.');
+        }
+      } else {
+        setActionMessage('Subscription renewed.');
+        refreshAll();
+      }
+    } catch (e: any) {
+      setActionMessage(e?.data?.message ?? 'Unable to renew subscription');
+    }
   };
 
   return (
@@ -172,6 +249,70 @@ export function PublicSubscriptionPlansPage({ isDashboardView = false }: PublicS
                     </div>
                   </div>
                 </div>
+                {entitlements && (
+                  <div className="mt-4 space-y-3 border-t border-emerald-100 pt-4">
+                    <div className="flex flex-wrap gap-2">
+                      {entitlements.modules.map((k) => (
+                        <span
+                          key={k}
+                          className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                            entitlements.pendingRemoval.includes(k)
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-emerald-100 text-emerald-800'
+                          }`}
+                          title={entitlements.pendingRemoval.includes(k) ? 'Ends with the current period' : undefined}
+                        >
+                          {MODULE_LABELS[k] ?? k}
+                          {entitlements.pendingRemoval.includes(k) ? ' (ending)' : ''}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <span className="text-xs font-medium text-gray-600">
+                        Users: {entitlements.users.used} / {entitlements.users.limit ?? '∞'}
+                        {entitlements.users.extra ? ` (incl. ${entitlements.users.extra} extra)` : ''}
+                      </span>
+                      {isCompanyAdmin && (
+                        <div className="flex gap-2">
+                          <Button
+                            size="sm"
+                            className="bg-[#1D4F6D] text-white hover:bg-[#153a50]"
+                            onClick={() => {
+                              const plan = displayedPlans.find((p) => p.id === subscriptionStatus.plan?.id);
+                              if (plan) {
+                                setSelectedPlan(plan);
+                                setInterval((subscriptionStatus.planInterval as 'monthly' | 'yearly') || 'monthly');
+                                setConfigMode('change');
+                                setConfigOpen(true);
+                              }
+                            }}
+                          >
+                            Manage modules & users
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={handleRenew} disabled={renewing}>
+                            Renew
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={handleCancel} disabled={cancelling}>
+                            Cancel
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {actionMessage && (
+              <div className="rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-800">{actionMessage}</div>
+            )}
+
+            {isCompanyAdmin && subscriptionStatus && !subscriptionStatus.isActive && subscriptionStatus.plan && (
+              <div className="flex items-center justify-between rounded-2xl border border-amber-200 bg-amber-50 p-4">
+                <span className="text-sm font-medium text-amber-800">
+                  Your subscription is inactive. Renew to restore access — your data is safe.
+                </span>
+                <Button size="sm" onClick={handleRenew} disabled={renewing}>Renew now</Button>
               </div>
             )}
 
@@ -273,18 +414,18 @@ export function PublicSubscriptionPlansPage({ isDashboardView = false }: PublicS
                           <div className="grid grid-cols-2 gap-3">
                             <Button
                               className="h-11 rounded-xl bg-[#1D4F6D] text-white hover:bg-[#153a50] font-semibold text-xs shadow-sm transition-all"
-                              disabled={!isSuperAdmin && subscriptionStatus?.isActive}
+                              disabled={hasActiveSubscription && !isCompanyAdmin}
                               onClick={() => openBuyModal(plan, 'monthly')}
                             >
-                              Buy Monthly
+                              {hasActiveSubscription ? 'Switch (Monthly)' : 'Buy Monthly'}
                             </Button>
                             <Button
                               variant="outline"
                               className="h-11 rounded-xl border-gray-200 text-gray-700 hover:bg-gray-50 font-semibold text-xs transition-all"
-                              disabled={!isSuperAdmin && subscriptionStatus?.isActive}
+                              disabled={hasActiveSubscription && !isCompanyAdmin}
                               onClick={() => openBuyModal(plan, 'yearly')}
                             >
-                              Buy Yearly
+                              {hasActiveSubscription ? 'Switch (Yearly)' : 'Buy Yearly'}
                             </Button>
                           </div>
                         )}
@@ -298,14 +439,51 @@ export function PublicSubscriptionPlansPage({ isDashboardView = false }: PublicS
         )}
       </div>
 
+      <PackageConfigurator
+        isOpen={configOpen}
+        onClose={() => setConfigOpen(false)}
+        plan={selectedPlan}
+        modules={modules}
+        initialInterval={interval}
+        mode={configMode}
+        initialModules={
+          selection?.plan.id === selectedPlan?.id
+            ? selection?.moduleKeys
+            : configMode === 'change'
+              ? entitlements?.modules
+              : []
+        }
+        initialExtraUsers={
+          selection?.plan.id === selectedPlan?.id
+            ? selection?.extraUsers
+            : configMode === 'change'
+              ? entitlements?.users.extra ?? 0
+              : 0
+        }
+        usersInUse={entitlements?.users.used}
+        onContinue={(next) => {
+          setSelection(next);
+          setInterval(next.interval);
+          setConfigOpen(false);
+          setBuyOpen(true);
+        }}
+        onChanged={() => {
+          setActionMessage('Subscription updated.');
+          refreshAll();
+        }}
+      />
+
       <StripePaymentModal
         isOpen={buyOpen}
         onClose={() => setBuyOpen(false)}
         plan={selectedPlan}
         interval={interval}
+        moduleKeys={selection?.moduleKeys}
+        extraUsers={selection?.extraUsers}
+        total={selection?.quote?.total ?? null}
         email={authUser?.email || email}
         onSuccess={() => {
-          void loadStatus();
+          refreshAll();
         }}
       />
     </div>

@@ -7,6 +7,7 @@ import { DashboardLayout } from '@/shared/components/layout/DashboardLayout';
 import { NotFoundPage } from '@/features/dashboard/pages/NotFoundPage';
 import { useAppSelector } from '@/store/hooks';
 import { selectAuthToken } from '@/store/authSlice';
+import { ModuleRoute } from '@/shared/subscription/ModuleRoute';
 
 const DashboardPage = lazy(() => import('@/features/dashboard/pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
 const ProjectsPage = lazy(() => import('@/features/projects/pages/ProjectsPage').then((m) => ({ default: m.ProjectsPage })));
@@ -40,6 +41,7 @@ const PayrollPage = lazy(() => import('@/features/payroll/pages/PayrollPage').th
 const PublicContentEditorPage = lazy(() => import('@/features/public-content/pages/PublicContentEditorPage').then((m) => ({ default: m.PublicContentEditorPage })));
 const NotificationsPage = lazy(() => import('@/features/dashboard/pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage })));
 const LoginPage = lazy(() => import('@/features/auth/pages/LoginPage').then((m) => ({ default: m.LoginPage })));
+const ModulesPage = lazy(() => import('@/features/tenant-management/pages/ModulesPage').then((m) => ({ default: m.ModulesPage })));
 const ExpensesPage = lazy(() => import('@/features/expenses/pages/ExpensesPage').then((m) => ({ default: m.ExpensesPage })));
 
 function LoadingFallback() {
@@ -99,22 +101,23 @@ export function AppRouter() {
                     <Route path={ROUTES.COMPANY_DETAIL} element={<CompanyDetailPage />} />
                     <Route path={ROUTES.WORKFORCE} element={<WorkforcePage />} />
                     <Route path={ROUTES.WORKER_DETAIL} element={<WorkerDetailPage />} />
-                    <Route path={ROUTES.TIME_TRACKING} element={<TimeTrackingPage />} />
-                    <Route path={ROUTES.ATTENDANCE} element={<AttendancePage />} />
-                    <Route path={ROUTES.TIME_ADJUSTMENTS} element={<TimeAdjustmentRequestsPage />} />
-                    <Route path={ROUTES.GEOFENCING} element={<GeofencingPage />} />
-                    <Route path={ROUTES.REPORTS} element={<ReportsPage />} />
-                    <Route path={ROUTES.EXPENSES} element={<ExpensesPage />} />
+                    <Route path={ROUTES.TIME_TRACKING} element={<ModuleRoute module="time_tracking"><TimeTrackingPage /></ModuleRoute>} />
+                    <Route path={ROUTES.ATTENDANCE} element={<ModuleRoute module="time_tracking"><AttendancePage /></ModuleRoute>} />
+                    <Route path={ROUTES.TIME_ADJUSTMENTS} element={<ModuleRoute module="time_tracking"><TimeAdjustmentRequestsPage /></ModuleRoute>} />
+                    <Route path={ROUTES.GEOFENCING} element={<ModuleRoute module="geofencing"><GeofencingPage /></ModuleRoute>} />
+                    <Route path={ROUTES.REPORTS} element={<ModuleRoute module="financial_reports"><ReportsPage /></ModuleRoute>} />
+                    <Route path={ROUTES.EXPENSES} element={<ModuleRoute module="quotation_receipts"><ExpensesPage /></ModuleRoute>} />
                     <Route path={ROUTES.QUOTES} element={<Navigate to={ROUTES.QUOTES_V2} replace />} />
-                    <Route path={ROUTES.QUOTES_V2} element={<QuoteLibraryV2Page />} />
-                    <Route path={ROUTES.CHAT} element={<ChatPage />} />
-                    <Route path={ROUTES.INVENTORY} element={<InventoryPage />} />
+                    <Route path={ROUTES.QUOTES_V2} element={<ModuleRoute module="quotation_receipts"><QuoteLibraryV2Page /></ModuleRoute>} />
+                    <Route path={ROUTES.CHAT} element={<ModuleRoute module="messaging"><ChatPage /></ModuleRoute>} />
+                    <Route path={ROUTES.INVENTORY} element={<ModuleRoute module="inventory"><InventoryPage /></ModuleRoute>} />
                     <Route path={ROUTES.USERS} element={<UsersPage />} />
                     <Route path={ROUTES.TENANTS} element={<TenantsPage />} />
                     <Route path={ROUTES.TENANT_DETAIL} element={<TenantDetailPage />} />
                     <Route path={ROUTES.SUBSCRIPTION_PLANS} element={<SubscriptionPlansPage />} />
+                    <Route path="/modules" element={<ModulesPage />} />
                     <Route path={ROUTES.SETTINGS} element={<SettingsPage />} />
-                            <Route path="/payroll" element={<PayrollPage />} />
+                    <Route path="/payroll" element={<ModuleRoute module="payroll"><PayrollPage /></ModuleRoute>} />
                     <Route path="/settings/content/:slug" element={<PublicContentEditorPage />} />
                     <Route path={ROUTES.NOTIFICATIONS} element={<NotificationsPage />} />
                 </Route>

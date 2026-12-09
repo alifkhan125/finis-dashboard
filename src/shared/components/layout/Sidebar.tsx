@@ -4,7 +4,7 @@ import {
   LayoutDashboard, Users, HardHat,
   Settings, LogOut, UserCog,
   Clock, MapPin, MessageSquare, Building, FileBarChart, X, Briefcase, Package, DollarSign, Calculator,
-  ChevronRight, ScrollText, CalendarClock,
+  ChevronRight, ScrollText, CalendarClock, Boxes,
 } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/shared/components/ui/Avatar';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
@@ -12,6 +12,8 @@ import { clearAuth, selectAuthUser } from '@/store/authSlice';
 import { useNavigate } from 'react-router-dom';
 import { useState, useMemo } from 'react';
 import { config } from '@/config/env';
+import { PATH_MODULE } from '@/shared/subscription/modules';
+import { useModuleAccess } from '@/shared/subscription/useModuleAccess';
 
 const menuItems = [
   {
@@ -58,6 +60,7 @@ const menuItems = [
     items: [
       { icon: Users, label: 'Users', path: '/users' },
       { icon: Building, label: 'Tenants', path: '/tenants' },
+      { icon: Boxes, label: 'Modules', path: '/modules' },
       { icon: DollarSign, label: 'Subscription Plans', path: '/subscription-plans' }
     ]
   }
@@ -74,6 +77,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const isSuperAdmin = authUser?.role === 'super_admin';
+  const { hasModule } = useModuleAccess();
 
   const filteredMenuItems = useMemo(() => {
     const superAdminHiddenPaths = new Set([
@@ -96,7 +100,11 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
       const items = section.items
         .filter(item => {
           if (item.path === '/quotes-v2' && authUser?.role !== 'admin') return false;
-          if (!isSuperAdmin && (item.path === '/tenants' || item.path === '/admins' || item.path === '/users')) {
+          if (!isSuperAdmin && (item.path === '/tenants' || item.path === '/admins' || item.path === '/users' || item.path === '/modules')) {
+            return false;
+          }
+          // Hide navigation for modules the company has not subscribed to.
+          if (!isSuperAdmin && !hasModule(PATH_MODULE[item.path])) {
             return false;
           }
           if (isSuperAdmin && superAdminHiddenPaths.has(item.path)) {
@@ -121,7 +129,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
         items,
       };
     }).filter(section => section.items.length > 0);
-  }, [isSuperAdmin, authUser?.role]);
+  }, [isSuperAdmin, authUser?.role, hasModule]);
 
   const resolveAvatarUrl = (value?: string | null) => {
     if (!value) return '';

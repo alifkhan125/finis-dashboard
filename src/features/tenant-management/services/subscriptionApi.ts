@@ -38,6 +38,22 @@ export type SubscriptionPlanApi = {
   supportLevel?: string | null;
   isActive?: boolean;
   createdAt?: string;
+  // Module-based package fields
+  packageType?: 'single' | 'bundle_3' | 'bundle_5' | 'full' | 'custom';
+  moduleSelection?: 'fixed' | 'customer_choice';
+  moduleCount?: number | null;
+  moduleKeys?: string[];
+  includedUsers?: number | null;
+  extraUserPriceMonthly?: number | null;
+  extraUserPriceYearly?: number | null;
+};
+
+export type PublicModuleApi = {
+  key: string;
+  name: string;
+  description?: string | null;
+  priceMonthly: number;
+  priceYearly?: number | null;
 };
 
 export type TenantApi = {
@@ -75,6 +91,16 @@ export type TenantDetailApi = TenantApi & {
   };
   companies?: Array<{ id: string; name: string; logoUrl?: string | null; isActive: boolean; _count?: { projects: number } }>;
   users?: Array<{ id: string; fullName: string; email: string; phone?: string | null; avatarUrl?: string | null; status: string; createdAt: string }>;
+  extraUsers?: number;
+  modules?: Array<{
+    key: string;
+    name: string;
+    source: 'plan' | 'addon' | 'manual';
+    status: 'active' | 'pending_removal' | 'inactive';
+    startedAt?: string | null;
+    endsAt?: string | null;
+    endedAt?: string | null;
+  }>;
 };
 
 type TenantWireApi = TenantDetailApi & {
@@ -146,7 +172,10 @@ export async function getPublicPlans() {
     throw new Error(data?.message || 'Request failed');
   }
 
-  return data as { data: { plans: SubscriptionPlanApi[] }; meta: { total: number } };
+  return data as {
+    data: { plans: SubscriptionPlanApi[]; modules?: PublicModuleApi[] };
+    meta: { total: number };
+  };
 }
 
 export async function createPlan(body: Record<string, unknown>, token?: string) {
@@ -285,7 +314,11 @@ export async function createTenant(body: Record<string, unknown>, token?: string
   return request('/tenants', { method: 'POST', body: JSON.stringify(body) }, token);
 }
 
-export async function updateTenantPlan(id: string, body: { planId: string }, token?: string) {
+export async function updateTenantPlan(
+  id: string,
+  body: { planId: string; moduleKeys?: string[]; extraUsers?: number },
+  token?: string,
+) {
   return request(`/tenants/${id}/plan`, { method: 'PATCH', body: JSON.stringify(body) }, token);
 }
 

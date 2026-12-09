@@ -9,6 +9,9 @@ import { Modal } from '@/shared/components/ui/Modal';
 import { useAppSelector } from '@/store/hooks';
 import { selectAuthToken, selectAuthUser } from '@/store/authSlice';
 import { PublicSubscriptionPlansPage } from './PublicSubscriptionPlansPage';
+import { useGetAllModulesQuery, useUpdateModuleMutation } from '@/store/subscriptionApi';
+import { useToast } from '@/context/ToastContext';
+import { MODULE_LABELS, PACKAGE_TYPE_LABELS, type ModuleKey } from '@/shared/subscription/modules';
 import {
   createPlan,
   deletePlan,
@@ -16,6 +19,27 @@ import {
   updatePlan,
   type SubscriptionPlanApi,
 } from '../services/subscriptionApi';
+
+const PACKAGE_DEFAULT_COUNT: Record<string, number | null> = {
+  single: 1,
+  bundle_3: 3,
+  bundle_5: 5,
+  full: null,
+  custom: null,
+};
+
+function describePackage(plan: SubscriptionPlanApi) {
+  const type = plan.packageType ?? 'full';
+  if (type === 'full') return 'All modules';
+  const keys = (plan.moduleKeys ?? []) as ModuleKey[];
+  if (plan.moduleSelection === 'fixed') {
+    return keys.map((k) => MODULE_LABELS[k] ?? k).join(', ');
+  }
+  if (type === 'custom') return 'Customer picks modules (priced per module)';
+  return `Customer picks any ${plan.moduleCount ?? PACKAGE_DEFAULT_COUNT[type]}${
+    keys.length ? ` of: ${keys.map((k) => MODULE_LABELS[k] ?? k).join(', ')}` : ' modules'
+  }`;
+}
 
 function normalizeFeatureList(plan: SubscriptionPlanApi) {
   return [
@@ -41,6 +65,11 @@ type PlanFormState = {
   hasWhiteLabel: boolean;
   isActive: boolean;
   visibility: 'public' | 'private';
+  packageType: 'single' | 'bundle_3' | 'bundle_5' | 'full' | 'custom';
+  moduleSelection: 'fixed' | 'customer_choice';
+  moduleKeys: ModuleKey[];
+  extraUserPriceMonthly: string;
+  extraUserPriceYearly: string;
 };
 
 type PlanVisibility = PlanFormState['visibility'];
@@ -59,6 +88,11 @@ const initialForm: PlanFormState = {
   hasWhiteLabel: false,
   isActive: true,
   visibility: 'public',
+  packageType: 'full',
+  moduleSelection: 'customer_choice',
+  moduleKeys: [],
+  extraUserPriceMonthly: '',
+  extraUserPriceYearly: '',
 };
 
 export function SubscriptionPlansPage() {
@@ -74,6 +108,29 @@ export function SubscriptionPlansPage() {
   const [activeTab, setActiveTab] = useState<PlanVisibility>('public');
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState('');
+  const { toast } = useToast();
+  const showError = (message: string) => {
+    // Long server messages (e.g. database errors) are trimmed for the UI.
+    const short = message.length > 240 ? `${message.slice(0, 240)}…` : message;
+    setFormError(short);
+    toast.error('Unable to save plan', short);
+  };
+  const { data: catalogModules = [] } = useGetAllModulesQuery(undefined, { skip: !isSuperAdmin });
+  const [updateModule] = useUpdateModuleMutation();
+  // Per-module prices edited inside the plan form (single / custom packages).
+  const [modulePrices, setModulePrices] = useState<Record<string, { monthly: string; yearly: string }>>({});
+  useEffect(() => {
+    if (!formOpen) return;
+    setModulePrices(
+      Object.fromEntries(
+        catalogModules.map((m) => [
+          m.key,
+          { monthly: String(m.priceMonthly ?? 0), yearly: m.priceYearly == null ? '' : String(m.priceYearly) },
+        ]),
+      ),
+    );
+  }, [formOpen, catalogModules]);
+  const perModulePricing = form.packageType === 'single' || form.packageType === 'custom';
 
   const loadPlans = async () => {
     if (!isSuperAdmin) return;
@@ -81,6 +138,8 @@ export function SubscriptionPlansPage() {
     try {
       const response = await getPlans(token || undefined);
       setPlans(response.data.plans);
+    } catch (error) {
+      toast.error('Unable to load plans', error instanceof Error ? error.message : 'Request failed');
     } finally {
       setLoading(false);
     }
@@ -133,7 +192,6 @@ export function SubscriptionPlansPage() {
       priceYearly: String(plan.priceYearly ?? 0),
       maxCompanies: plan.maxCompanies === null || plan.maxCompanies === undefined ? '' : String(plan.maxCompanies),
       maxProjects: plan.maxProjects === null || plan.maxProjects === undefined ? '' : String(plan.maxProjects),
-      maxUsers: plan.maxUsers === null || plan.maxUsers === undefined ? '' : String(plan.maxUsers),
       supportLevel: plan.supportLevel ?? 'standard',
       hasGeofencing: Boolean(plan.hasGeofencing),
       hasAdvancedReporting: Boolean(plan.hasAdvancedReporting),
@@ -141,6 +199,17 @@ export function SubscriptionPlansPage() {
       hasWhiteLabel: Boolean(plan.hasWhiteLabel),
       isActive: Boolean(plan.isActive),
       visibility: plan.visibility ?? 'public',
+      packageType: plan.packageType ?? 'full',
+      moduleSelection: plan.moduleSelection ?? 'customer_choice',
+      moduleKeys: (plan.moduleKeys ?? []) as ModuleKey[],
+      maxUsers:
+        plan.includedUsers != null
+          ? String(plan.includedUsers)
+          : plan.maxUsers == null
+            ? ''
+            : String(plan.maxUsers),
+      extraUserPriceMonthly: plan.extraUserPriceMonthly == null ? '' : String(plan.extraUserPriceMonthly),
+      extraUserPriceYearly: plan.extraUserPriceYearly == null ? '' : String(plan.extraUserPriceYearly),
     });
     setFormOpen(true);
   };
@@ -160,11 +229,39 @@ export function SubscriptionPlansPage() {
       supportLevel: form.supportLevel.trim() || undefined,
       isActive: form.isActive,
       visibility: form.visibility,
+      packageType: form.packageType,
+      moduleSelection: form.packageType === 'full' ? 'fixed' : form.packageType === 'custom' ? 'customer_choice' : form.moduleSelection,
+      moduleKeys: form.packageType === 'full' ? [] : form.moduleKeys,
+      includedUsers: form.maxUsers === '' ? undefined : Number(form.maxUsers),
+      extraUserPriceMonthly: form.extraUserPriceMonthly === '' ? undefined : Number(form.extraUserPriceMonthly),
+      extraUserPriceYearly: form.extraUserPriceYearly === '' ? undefined : Number(form.extraUserPriceYearly),
     };
+
+    const requiredCount = PACKAGE_DEFAULT_COUNT[form.packageType];
+    if (
+      requiredCount &&
+      form.moduleSelection === 'fixed' &&
+      form.moduleKeys.length !== requiredCount
+    ) {
+      showError(`Select exactly ${requiredCount} module(s) for this package.`);
+      return;
+    }
 
     setIsSaving(true);
     setFormError('');
     try {
+      // Save changed module prices first (they price single / custom packages).
+      if (perModulePricing) {
+        for (const m of catalogModules) {
+          const edit = modulePrices[m.key];
+          if (!edit) continue;
+          const monthly = Number(edit.monthly || 0);
+          const yearly = edit.yearly === '' ? null : Number(edit.yearly);
+          if (monthly !== m.priceMonthly || yearly !== (m.priceYearly ?? null)) {
+            await updateModule({ id: m.id, priceMonthly: monthly, priceYearly: yearly }).unwrap();
+          }
+        }
+      }
       if (editingPlan) {
         await updatePlan(editingPlan.id, payload, token || undefined);
       } else {
@@ -173,9 +270,10 @@ export function SubscriptionPlansPage() {
       setFormOpen(false);
       setEditingPlan(null);
       setForm(initialForm);
+      toast.success(editingPlan ? 'Plan updated' : 'Plan created');
       await loadPlans();
     } catch (error) {
-      setFormError(error instanceof Error ? error.message : 'Unable to save subscription plan');
+      showError(error instanceof Error ? error.message : 'Unable to save subscription plan');
     } finally {
       setIsSaving(false);
     }
@@ -183,8 +281,13 @@ export function SubscriptionPlansPage() {
 
   const handleDelete = async (id: string) => {
     if (!window.confirm('Delete this plan?')) return;
-    await deletePlan(id, token || undefined);
-    await loadPlans();
+    try {
+      await deletePlan(id, token || undefined);
+      toast.success('Plan deleted');
+      await loadPlans();
+    } catch (error) {
+      toast.error('Unable to delete plan', error instanceof Error ? error.message : 'Request failed');
+    }
   };
 
   return (
@@ -288,6 +391,18 @@ export function SubscriptionPlansPage() {
                   Yearly: ${plan.priceYearly ?? 0}
                 </div>
               </div>
+              <div className="mb-4 rounded-lg bg-gray-50 p-3 text-sm">
+                <div className="font-semibold text-gray-900">
+                  {PACKAGE_TYPE_LABELS[plan.packageType ?? 'full'] ?? plan.packageType}
+                </div>
+                <div className="mt-1 text-gray-600">{describePackage(plan)}</div>
+                {plan.extraUserPriceMonthly != null && (
+                  <div className="mt-1 text-gray-500">
+                    Extra user: ${plan.extraUserPriceMonthly}/mo
+                    {plan.extraUserPriceYearly != null ? ` · $${plan.extraUserPriceYearly}/yr` : ''}
+                  </div>
+                )}
+              </div>
               <div className="space-y-2 mb-6 text-sm">
                 {normalizeFeatureList(plan).length > 0 ? (
                   normalizeFeatureList(plan).map((feature) => (
@@ -359,11 +474,11 @@ export function SubscriptionPlansPage() {
             </select>
           </div>
           <div className="space-y-2">
-            <label className="text-sm font-medium text-gray-700">Monthly Price</label>
+            <label className="text-sm font-medium text-gray-700">{perModulePricing ? 'Base fee / month (added to module prices)' : 'Monthly Price'}</label>
             <Input type="number" value={form.priceMonthly} onChange={(e) => setForm((prev) => ({ ...prev, priceMonthly: e.target.value }))} />
           </div>
           <div className="space-y-2">
-            <label className="text-sm font-medium text-gray-700">Yearly Price</label>
+            <label className="text-sm font-medium text-gray-700">{perModulePricing ? 'Base fee / year' : 'Yearly Price'}</label>
             <Input type="number" value={form.priceYearly} onChange={(e) => setForm((prev) => ({ ...prev, priceYearly: e.target.value }))} />
           </div>
           <div className="space-y-2">
@@ -375,9 +490,121 @@ export function SubscriptionPlansPage() {
             <Input type="number" value={form.maxProjects} onChange={(e) => setForm((prev) => ({ ...prev, maxProjects: e.target.value }))} />
           </div>
           <div className="space-y-2">
-            <label className="text-sm font-medium text-gray-700">Max Users</label>
+            <label className="text-sm font-medium text-gray-700">Included Users</label>
             <Input type="number" value={form.maxUsers} onChange={(e) => setForm((prev) => ({ ...prev, maxUsers: e.target.value }))} />
           </div>
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-gray-700">Extra User Price (monthly)</label>
+            <Input type="number" placeholder="Not offered" value={form.extraUserPriceMonthly} onChange={(e) => setForm((prev) => ({ ...prev, extraUserPriceMonthly: e.target.value }))} />
+          </div>
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-gray-700">Extra User Price (yearly)</label>
+            <Input type="number" placeholder="Monthly × 12" value={form.extraUserPriceYearly} onChange={(e) => setForm((prev) => ({ ...prev, extraUserPriceYearly: e.target.value }))} />
+          </div>
+
+          <div className="md:col-span-2 rounded-xl border border-gray-200 p-4 space-y-3">
+            <div className="text-sm font-semibold text-gray-900">Modules in this package</div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-gray-700">Package Type</label>
+                <select
+                  value={form.packageType}
+                  onChange={(e) => setForm((prev) => ({ ...prev, packageType: e.target.value as PlanFormState['packageType'] }))}
+                  className="h-10 w-full rounded-md border border-gray-300 bg-white px-3 text-sm"
+                >
+                  {Object.entries(PACKAGE_TYPE_LABELS).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+              </div>
+              {form.packageType !== 'full' && form.packageType !== 'custom' && (
+                <div className="space-y-2">
+                  <label className="text-sm font-medium text-gray-700">Who chooses the modules?</label>
+                  <select
+                    value={form.moduleSelection}
+                    onChange={(e) => setForm((prev) => ({ ...prev, moduleSelection: e.target.value as PlanFormState['moduleSelection'] }))}
+                    className="h-10 w-full rounded-md border border-gray-300 bg-white px-3 text-sm"
+                  >
+                    <option value="customer_choice">Customer picks at checkout</option>
+                    <option value="fixed">Fixed by admin</option>
+                  </select>
+                </div>
+              )}
+            </div>
+            {form.packageType === 'full' ? (
+              <p className="text-sm text-gray-500">Includes every active module, including modules added in the future.</p>
+            ) : (
+              <>
+                <p className="text-sm text-gray-500">
+                  {form.packageType === 'custom'
+                    ? 'Customer pays for each module they pick (module prices from the Modules page). Optionally restrict which modules can be picked.'
+                    : form.moduleSelection === 'fixed'
+                      ? `Select exactly ${PACKAGE_DEFAULT_COUNT[form.packageType]} module(s).`
+                      : 'Optionally restrict which modules the customer can pick (leave empty to allow any).'}
+                </p>
+                {perModulePricing && (
+                  <p className="text-xs font-medium text-blue-700">
+                    Set each module's price below. Monthly × 12 is used when the yearly price is empty.
+                  </p>
+                )}
+                <div className={`grid gap-2 ${perModulePricing ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-3'}`}>
+                  {catalogModules.map((m) => {
+                    const checked = form.moduleKeys.includes(m.key);
+                    const price = modulePrices[m.key] ?? { monthly: '0', yearly: '' };
+                    return (
+                      <div key={m.key} className={`flex flex-wrap items-center gap-2 rounded-lg border p-2 text-sm ${m.isActive ? 'border-gray-100' : 'border-gray-100 opacity-50'}`}>
+                        <label className="flex flex-1 min-w-[160px] items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setForm((prev) => ({
+                                ...prev,
+                                moduleKeys: e.target.checked
+                                  ? [...prev.moduleKeys, m.key]
+                                  : prev.moduleKeys.filter((k) => k !== m.key),
+                              }))
+                            }
+                          />
+                          <span>{m.name}</span>
+                        </label>
+                        {perModulePricing && (
+                          <>
+                            <div className="flex items-center gap-1">
+                              <span className="text-xs text-gray-500">$/mo</span>
+                              <Input
+                                type="number"
+                                min={0}
+                                className="h-8 w-24"
+                                value={price.monthly}
+                                onChange={(e) =>
+                                  setModulePrices((prev) => ({ ...prev, [m.key]: { ...price, monthly: e.target.value } }))
+                                }
+                              />
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <span className="text-xs text-gray-500">$/yr</span>
+                              <Input
+                                type="number"
+                                min={0}
+                                className="h-8 w-24"
+                                placeholder="×12"
+                                value={price.yearly}
+                                onChange={(e) =>
+                                  setModulePrices((prev) => ({ ...prev, [m.key]: { ...price, yearly: e.target.value } }))
+                                }
+                              />
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+
           <div className="space-y-2">
             <label className="text-sm font-medium text-gray-700">Support Level</label>
             <Input value={form.supportLevel} onChange={(e) => setForm((prev) => ({ ...prev, supportLevel: e.target.value }))} />
@@ -403,6 +630,9 @@ export function SubscriptionPlansPage() {
             <span className="text-sm font-medium">Active</span>
           </label>
         </div>
+        {formError && (
+          <div className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{formError}</div>
+        )}
         <div className="mt-6 flex justify-end gap-3">
           <Button variant="outline" onClick={() => setFormOpen(false)}>Cancel</Button>
           <Button onClick={submitForm} disabled={isSaving}>{isSaving ? 'Saving...' : editingPlan ? 'Save Changes' : 'Create Plan'}</Button>

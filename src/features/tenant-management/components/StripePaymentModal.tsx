@@ -15,6 +15,7 @@ import { Input } from '@/shared/components/ui/Input';
 import { Label } from '@/shared/components/ui/Label';
 import { config } from '@/config/env';
 import type { SubscriptionPlanApi } from '../services/subscriptionApi';
+import { MODULE_LABELS, type ModuleKey } from '@/shared/subscription/modules';
 
 const stripePromise = loadStripe(config.stripe.publishableKey);
 
@@ -39,12 +40,16 @@ const elementStyleOptions = {
 interface CheckoutFormProps {
   plan: SubscriptionPlanApi;
   interval: 'monthly' | 'yearly';
+  moduleKeys?: string[];
+  extraUsers?: number;
+  /** Total from the server quote (modules + extra users); falls back to the plan price. */
+  total?: number | null;
   email: string;
   onSuccess: () => void;
   onClose: () => void;
 }
 
-function CheckoutForm({ plan, interval, email, onSuccess, onClose }: CheckoutFormProps) {
+function CheckoutForm({ plan, interval, moduleKeys, extraUsers, total, email, onSuccess, onClose }: CheckoutFormProps) {
   const stripe = useStripe();
   const elements = useElements();
 
@@ -53,7 +58,7 @@ function CheckoutForm({ plan, interval, email, onSuccess, onClose }: CheckoutFor
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
 
-  const price = interval === 'yearly' ? plan.priceYearly ?? 0 : plan.priceMonthly ?? 0;
+  const price = total ?? (interval === 'yearly' ? plan.priceYearly ?? 0 : plan.priceMonthly ?? 0);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,6 +92,8 @@ function CheckoutForm({ plan, interval, email, onSuccess, onClose }: CheckoutFor
           password,
           planId: plan.id,
           interval,
+          ...(moduleKeys?.length ? { moduleKeys } : {}),
+          ...(extraUsers ? { extraUsers } : {}),
         }),
       });
 
@@ -155,6 +162,12 @@ function CheckoutForm({ plan, interval, email, onSuccess, onClose }: CheckoutFor
           <p className="text-xs text-gray-500">
             Billed {interval} • Cancel anytime
           </p>
+          {moduleKeys && moduleKeys.length > 0 && (
+            <p className="mt-1 text-xs text-gray-600">
+              Modules: {moduleKeys.map((k) => MODULE_LABELS[k as ModuleKey] ?? k).join(', ')}
+            </p>
+          )}
+          {extraUsers ? <p className="text-xs text-gray-600">+{extraUsers} additional users</p> : null}
         </div>
         <div className="text-right">
           <span className="text-xl font-black text-gray-900">${price}</span>
@@ -290,6 +303,9 @@ interface StripePaymentModalProps {
   interval: 'monthly' | 'yearly';
   email: string;
   onSuccess: () => void;
+  moduleKeys?: string[];
+  extraUsers?: number;
+  total?: number | null;
 }
 
 export function StripePaymentModal({
@@ -297,6 +313,9 @@ export function StripePaymentModal({
   onClose,
   plan,
   interval,
+  moduleKeys,
+  extraUsers,
+  total,
   email,
   onSuccess,
 }: StripePaymentModalProps) {
@@ -313,6 +332,9 @@ export function StripePaymentModal({
         <CheckoutForm
           plan={plan}
           interval={interval}
+          moduleKeys={moduleKeys}
+          extraUsers={extraUsers}
+          total={total}
           email={email}
           onSuccess={onSuccess}
           onClose={onClose}

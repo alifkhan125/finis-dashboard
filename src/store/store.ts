@@ -10,6 +10,7 @@ import { inventoryApi } from './inventoryApi';
 import { settingsApi } from './settingsApi';
 import { publicContentApi } from './publicContentApi';
 import { quotesApi } from './quotesApi';
+import { subscriptionApi } from './subscriptionApi';
 import authReducer from './authSlice';
 import geofencingReducer from '../features/geofencing/store/geofencingSlice';
 import chatSocketReducer, { resetChatSocket } from './chatSocketSlice';
@@ -39,6 +40,7 @@ const authResetMiddleware: Middleware = (storeApi) => (next) => (action: any) =>
         storeApi.dispatch(settingsApi.util.resetApiState());
         storeApi.dispatch(publicContentApi.util.resetApiState());
         storeApi.dispatch(quotesApi.util.resetApiState());
+        storeApi.dispatch(subscriptionApi.util.resetApiState());
         storeApi.dispatch(resetChatSocket());
         storeApi.dispatch(setSelectedProjectId(null));
         storeApi.dispatch(setManagers([]));
@@ -57,6 +59,7 @@ const authResetMiddleware: Middleware = (storeApi) => (next) => (action: any) =>
             storeApi.dispatch(settingsApi.util.resetApiState());
             storeApi.dispatch(publicContentApi.util.resetApiState());
             storeApi.dispatch(quotesApi.util.resetApiState());
+            storeApi.dispatch(subscriptionApi.util.resetApiState());
             storeApi.dispatch(resetChatSocket());
             storeApi.dispatch(setSelectedProjectId(null));
             storeApi.dispatch(setManagers([]));
@@ -66,6 +69,31 @@ const authResetMiddleware: Middleware = (storeApi) => (next) => (action: any) =>
         }
     }
 
+    return result;
+};
+
+/**
+ * When any API call is refused because of the subscription (module not
+ * included, expired…), refetch entitlements so menus and route guards update.
+ */
+const MODULE_ERROR_CODES = new Set([
+    'MODULE_NOT_SUBSCRIBED',
+    'SUBSCRIPTION_REQUIRED',
+    'SUBSCRIPTION_EXPIRED',
+    'SUBSCRIPTION_SUSPENDED',
+]);
+const entitlementRefreshMiddleware: Middleware = (storeApi) => (next) => (action: any) => {
+    const result = next(action);
+    const payload = action?.payload;
+    if (
+        typeof action?.type === 'string' &&
+        action.type.endsWith('/rejected') &&
+        payload?.status === 403 &&
+        MODULE_ERROR_CODES.has(payload?.data?.code) &&
+        !action.type.startsWith(subscriptionApi.reducerPath)
+    ) {
+        storeApi.dispatch(subscriptionApi.util.invalidateTags(['Entitlements']));
+    }
     return result;
 };
 
@@ -82,6 +110,7 @@ export const store = configureStore({
         [settingsApi.reducerPath]: settingsApi.reducer,
         [publicContentApi.reducerPath]: publicContentApi.reducer,
         [quotesApi.reducerPath]: quotesApi.reducer,
+        [subscriptionApi.reducerPath]: subscriptionApi.reducer,
         auth: authReducer,
         geofencing: geofencingReducer,
         chatSocket: chatSocketReducer,
@@ -102,6 +131,8 @@ export const store = configureStore({
             settingsApi.middleware,
             publicContentApi.middleware,
             quotesApi.middleware,
+            subscriptionApi.middleware,
+            entitlementRefreshMiddleware,
         ),
     devTools: true,
 });

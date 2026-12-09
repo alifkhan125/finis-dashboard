@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { ArrowLeft, Building2, CalendarClock, Globe2, Mail, ShieldCheck, Users } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { ArrowLeft, Boxes, Building2, CalendarClock, Globe2, Mail, ShieldCheck, Users } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { ROUTES } from '@/config/routes';
 import { useAppSelector } from '@/store/hooks';
@@ -9,6 +9,14 @@ import { Button } from '@/shared/components/ui/Button';
 import { Card } from '@/shared/components/ui/Card';
 import { PageHeader } from '@/shared/components/ui/PageHeader';
 import { getTenantById, type TenantDetailApi } from '../services/subscriptionApi';
+import { Switch } from '@/shared/components/ui/Switch';
+import { Input } from '@/shared/components/ui/Input';
+import {
+  useGetAllModulesQuery,
+  useSetTenantExtraUsersMutation,
+  useSetTenantModuleMutation,
+} from '@/store/subscriptionApi';
+import type { ModuleKey } from '@/shared/subscription/modules';
 
 function formatDate(value?: string | null) {
   if (!value) return '—';
@@ -27,6 +35,39 @@ export function TenantDetailPage() {
   const [tenant, setTenant] = useState<TenantDetailApi | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [extraUsersInput, setExtraUsersInput] = useState('');
+  const [moduleError, setModuleError] = useState('');
+  const { data: catalog = [] } = useGetAllModulesQuery();
+  const [setTenantModule, { isLoading: togglingModule }] = useSetTenantModuleMutation();
+  const [setTenantExtraUsers, { isLoading: savingUsers }] = useSetTenantExtraUsersMutation();
+  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
+
+  useEffect(() => {
+    if (tenant) setExtraUsersInput(String(tenant.extraUsers ?? 0));
+  }, [tenant]);
+
+  const toggleModule = async (key: ModuleKey, enabled: boolean) => {
+    if (!id) return;
+    setModuleError('');
+    try {
+      await setTenantModule({ tenantId: id, key, enabled }).unwrap();
+      reload();
+    } catch (e: any) {
+      setModuleError(e?.data?.message ?? 'Unable to update module');
+    }
+  };
+
+  const saveExtraUsers = async () => {
+    if (!id) return;
+    setModuleError('');
+    try {
+      await setTenantExtraUsers({ tenantId: id, extraUsers: Math.max(0, Number(extraUsersInput) || 0) }).unwrap();
+      reload();
+    } catch (e: any) {
+      setModuleError(e?.data?.message ?? 'Unable to update extra users');
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -50,7 +91,7 @@ export function TenantDetailPage() {
       });
 
     return () => { active = false; };
-  }, [id, token]);
+  }, [id, token, reloadKey]);
 
   if (loading) {
     return <Card className="p-10 text-center text-sm text-gray-500">Loading tenant details...</Card>;
@@ -105,6 +146,43 @@ export function TenantDetailPage() {
           </div>
         </Card>
       </div>
+
+      <Card className="p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="flex items-center gap-2 font-black text-gray-900"><Boxes className="h-5 w-5" />Module entitlements</h3>
+          <div className="flex items-center gap-2 text-sm">
+            <span className="text-gray-500">Extra users</span>
+            <Input className="h-9 w-20" type="number" min={0} value={extraUsersInput} onChange={(e) => setExtraUsersInput(e.target.value)} />
+            <Button size="sm" variant="outline" onClick={saveExtraUsers} disabled={savingUsers}>Save</Button>
+          </div>
+        </div>
+        <p className="mt-1 text-xs text-gray-500">
+          Switching a module here is a manual override (kept even when the plan changes). Turning a module off never deletes data.
+        </p>
+        {moduleError && <div className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{moduleError}</div>}
+        <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {catalog.map((m) => {
+            const row = tenant.modules?.find((tm) => tm.key === m.key);
+            const enabled = row ? row.status !== 'inactive' : false;
+            return (
+              <div key={m.key} className="flex items-center justify-between rounded-xl border border-gray-100 p-3">
+                <div>
+                  <div className="text-sm font-semibold text-gray-900">{m.name}</div>
+                  <div className="text-xs text-gray-500">
+                    {row ? `${row.source}${row.status === 'pending_removal' ? ` · ends ${formatDate(row.endsAt)}` : ''}` : 'not subscribed'}
+                  </div>
+                </div>
+                <Switch
+                  checked={enabled}
+                  disabled={togglingModule}
+                  onCheckedChange={(checked) => void toggleModule(m.key, checked)}
+                  aria-label={`Toggle ${m.name}`}
+                />
+              </div>
+            );
+          })}
+        </div>
+      </Card>
 
       <Card className="overflow-hidden">
         <div className="border-b p-6"><h3 className="flex items-center gap-2 font-black"><Building2 className="h-5 w-5" />Companies ({tenant.companies?.length ?? 0})</h3></div>

@@ -10,7 +10,16 @@ import {
   Save,
   TrendingUp,
   Receipt,
+  Clock,
+  CalendarClock,
+  MapPin,
+  Package,
+  Briefcase,
+  ScrollText,
+  BarChart3,
 } from 'lucide-react';
+import { useModuleAccess } from '@/shared/subscription/useModuleAccess';
+import type { ModuleKey } from '@/shared/subscription/modules';
 import { apiClient, API_ENDPOINTS } from '@/services';
 import { config } from '@/config/env';
 import { selectAuthUser } from '@/store/authSlice';
@@ -25,7 +34,54 @@ import { Table, Column } from '@/shared/components/ui/Table';
 import { formatStatus, capitalize } from '@/shared/utils';
 import { useDebounce } from '@/shared/hooks';
 
-type ReportType = 'payroll' | 'project_invoices' | 'worker_performance' | 'expense';
+type LegacyReportType = 'payroll' | 'project_invoices' | 'worker_performance' | 'expense';
+type ModuleReportType =
+  | 'attendance'
+  | 'schedule'
+  | 'geofence_violations'
+  | 'inventory_stock'
+  | 'projects_progress'
+  | 'quotations'
+  | 'financial_summary';
+type ReportType = LegacyReportType | ModuleReportType;
+type ExportFormat = 'pdf' | 'xlsx' | 'csv';
+
+const LEGACY_TYPES: ReportType[] = ['payroll', 'project_invoices', 'worker_performance', 'expense'];
+
+/** Module each report needs (mirrors the backend REPORT_MODULE map). */
+const REPORT_MODULE: Record<ReportType, ModuleKey> = {
+  payroll: 'payroll',
+  project_invoices: 'financial_reports',
+  worker_performance: 'project_management',
+  expense: 'quotation_receipts',
+  attendance: 'time_tracking',
+  schedule: 'scheduling',
+  geofence_violations: 'geofencing',
+  inventory_stock: 'inventory',
+  projects_progress: 'project_management',
+  quotations: 'quotation_receipts',
+  financial_summary: 'financial_reports',
+};
+
+/** Shape returned by the module reports (summary + flat records). */
+interface GenericReportData {
+  type: ModuleReportType;
+  title?: string;
+  generatedAt: string;
+  period: { start: string; end: string };
+  summary: Record<string, string | number | null>;
+  records: Array<Record<string, unknown>>;
+}
+
+const humanize = (key: string) =>
+  key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+const displayValue = (v: unknown) => {
+  if (v == null || v === '') return '—';
+  if (typeof v === 'number') return Number.isInteger(v) ? String(v) : v.toFixed(2);
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v)) return new Date(v).toLocaleString();
+  return String(v);
+};
 type ReportFrequency = 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'yearly';
 type ApiRole = 'admin' | 'super_admin' | string;
 
@@ -225,7 +281,12 @@ interface ExpenseReportData {
   }>;
 }
 
-type ReportData = PayrollReportData | ProjectInvoicesReportData | WorkerPerformanceReportData | ExpenseReportData;
+type ReportData =
+  | PayrollReportData
+  | ProjectInvoicesReportData
+  | WorkerPerformanceReportData
+  | ExpenseReportData
+  | GenericReportData;
 
 interface ReportConfig {
   type: ReportType;
@@ -249,6 +310,13 @@ const REPORTS: ReportConfig[] = [
   { type: 'project_invoices', label: 'Project Invoices', description: 'Budgets, spend, and progress', icon: Building2 },
   { type: 'worker_performance', label: 'Worker Performance', description: 'Attendance and task metrics', icon: TrendingUp },
   { type: 'expense', label: 'Expense Reports', description: 'Reimbursements, categories, and receipts', icon: Receipt },
+  { type: 'attendance', label: 'Attendance', description: 'Check-ins, hours and time on site', icon: Clock },
+  { type: 'schedule', label: 'Schedules', description: 'Shift schedules and assignments', icon: CalendarClock },
+  { type: 'geofence_violations', label: 'Geofence Violations', description: 'Zone breaches by worker and site', icon: MapPin },
+  { type: 'inventory_stock', label: 'Inventory Stock', description: 'Stock levels and low-stock items', icon: Package },
+  { type: 'projects_progress', label: 'Project Progress', description: 'Status, progress and budget per project', icon: Briefcase },
+  { type: 'quotations', label: 'Quotations', description: 'Quotes, status and pipeline value', icon: ScrollText },
+  { type: 'financial_summary', label: 'Financial Summary', description: 'Contract value, received and outstanding', icon: BarChart3 },
 ];
 
 const FREQUENCIES: Array<{ value: ReportFrequency; label: string }> = [
@@ -348,14 +416,14 @@ export function ReportsPage() {
   const [searchParams] = useSearchParams();
   const queryType = searchParams.get('type');
   const [reportType, setReportType] = useState<ReportType>(() => {
-    if (queryType && ['payroll', 'project_invoices', 'worker_performance', 'expense'].includes(queryType)) {
+    if (queryType && REPORTS.some((r) => r.type === queryType)) {
       return queryType as ReportType;
     }
     return 'payroll';
   });
 
   useEffect(() => {
-    if (queryType && ['payroll', 'project_invoices', 'worker_performance', 'expense'].includes(queryType)) {
+    if (queryType && REPORTS.some((r) => r.type === queryType)) {
       setReportType(queryType as ReportType);
       setReportData(null);
     }
@@ -370,6 +438,12 @@ export function ReportsPage() {
   const [reportData, setReportData] = useState<ReportData | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf');
+  const { hasModule } = useModuleAccess();
+  const visibleReports = useMemo(
+    () => REPORTS.filter((r) => hasModule(REPORT_MODULE[r.type])),
+    [hasModule],
+  );
   const [isSavingInvoice, setIsSavingInvoice] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -514,6 +588,7 @@ export function ReportsPage() {
       const token = localStorage.getItem('auth_token');
       const url = new URL(`${config.apiBaseUrl}${exportEndpoint}`);
       url.searchParams.set('type', reportType);
+      url.searchParams.set('format', exportFormat);
       url.searchParams.set('startDate', startDate.toISOString());
       url.searchParams.set('endDate', endDate.toISOString());
       if (companyId) url.searchParams.set('companyId', companyId);
@@ -532,13 +607,13 @@ export function ReportsPage() {
         throw new Error('Failed to export report');
       }
 
-      if (!contentType.includes('application/pdf')) {
-        const data = contentType.includes('application/json') ? await response.json() : await response.text();
-        throw new Error((data as any)?.message || 'Export did not return a PDF');
+      if (contentType.includes('application/json')) {
+        const data = await response.json();
+        throw new Error((data as any)?.message || 'Export did not return a file');
       }
 
-      const pdfBlob = await response.blob();
-      downloadPdf(`report-${reportType}-${new Date().toISOString().slice(0, 10)}.pdf`, pdfBlob);
+      const fileBlob = await response.blob();
+      downloadPdf(`report-${reportType}-${new Date().toISOString().slice(0, 10)}.${exportFormat}`, fileBlob);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to export report');
     } finally {
@@ -613,8 +688,13 @@ export function ReportsPage() {
           { label: 'Approved', value: formatMoney(reportData.summary.approvedAmount), tone: 'emerald' },
           { label: 'Pending', value: formatMoney(reportData.summary.pendingAmount), tone: 'violet' },
         ];
-      default:
-        return [];
+      default: {
+        const generic = reportData as GenericReportData;
+        const tones = ['blue', 'cyan', 'emerald', 'violet', 'amber'];
+        return Object.entries(generic.summary ?? {})
+          .slice(0, 4)
+          .map(([key, value], i) => ({ label: humanize(key), value: displayValue(value), tone: tones[i % tones.length] }));
+      }
     }
   }, [reportData]);
 
@@ -777,6 +857,21 @@ export function ReportsPage() {
       return <Table data={tableData} columns={columns} />;
     }
 
+    if (!LEGACY_TYPES.includes(reportData.type)) {
+      const generic = reportData as GenericReportData;
+      const rows = (generic.records ?? []).map((r, i) => ({ ...r, id: String(i) }));
+      if (!rows.length) {
+        return <div className="rounded-2xl border border-gray-100 bg-white p-8 text-center text-sm text-gray-500">No records for the selected filters.</div>;
+      }
+      const keys = Object.keys(generic.records[0] ?? {});
+      const genericColumns: Column<(typeof rows)[number]>[] = keys.map((key) => ({
+        key,
+        header: humanize(key),
+        render: (record) => <span className="text-sm text-gray-700">{displayValue((record as Record<string, unknown>)[key])}</span>,
+      }));
+      return <Table data={rows} columns={genericColumns} />;
+    }
+
     const columns: Column<ExpenseReportData['expenses'][number]>[] = [
       {
         key: 'worker',
@@ -854,7 +949,7 @@ export function ReportsPage() {
       },
     ];
 
-    return <Table data={reportData.expenses} columns={columns} />;
+    return <Table data={(reportData as ExpenseReportData).expenses} columns={columns} />;
   };
 
   const reportSubtitle = reportData
@@ -879,7 +974,25 @@ export function ReportsPage() {
           className="border-gray-200 text-gray-700 hover:bg-gray-50"
         >
           {isExporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
-          Export All
+          Export
+        </Button>
+        <select
+          aria-label="Export format"
+          value={exportFormat}
+          onChange={(e) => setExportFormat(e.target.value as ExportFormat)}
+          className="h-10 rounded-lg border border-gray-200 bg-white px-3 text-sm text-gray-700"
+        >
+          <option value="pdf">PDF</option>
+          <option value="xlsx">Excel</option>
+          <option value="csv">CSV</option>
+        </select>
+        <Button
+          variant="outline"
+          onClick={() => window.print()}
+          disabled={!reportData}
+          className="border-gray-200 text-gray-700 hover:bg-gray-50"
+        >
+          Print
         </Button>
       </PageHeader>
 
@@ -896,7 +1009,7 @@ export function ReportsPage() {
       )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {REPORTS.map((report) => {
+        {visibleReports.map((report) => {
           const Icon = report.icon;
           const isSelected = reportType === report.type;
 
